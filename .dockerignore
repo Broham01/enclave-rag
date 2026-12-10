@@ -1,0 +1,14 @@
+# Never send local virtualenvs, Git history, secrets, or tests into the Docker build context
+.git/
+.github/
+.venv/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+tests/
+data/
+logs/
+.DS_Store
