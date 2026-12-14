@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException
 
 from enclave_rag import __version__
 from enclave_rag.config import Settings
-from enclave_rag.llm_client import LLMClient, LLMUnavailableError, OllamaLLMClient
+from enclave_rag.llm_client import LLMClient, LLMUnavailableError, build_llm_client
 from enclave_rag.rag import RAGService
 from enclave_rag.schemas import AnswerResponse, HealthResponse, QueryRequest
 from enclave_rag.vector_store import OllamaEmbeddingClient, QdrantVectorStore
@@ -27,7 +27,7 @@ def create_app(
         else RAGService(
             embedder=OllamaEmbeddingClient(cfg),
             store=QdrantVectorStore(cfg),
-            llm_client=OllamaLLMClient(cfg),
+            llm_client=build_llm_client(cfg),
         )
     )
 
