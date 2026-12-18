@@ -1,8 +1,24 @@
-"""RAG orchestration: embed question -> retrieve top-K chunks -> grounded LLM answer."""
+"""RAG orchestration: embed -> RBAC search -> confidence gate -> grounded answer."""
+
+from dataclasses import dataclass
 
 from enclave_rag.llm_client import LLMClient
 from enclave_rag.schemas import Citation, QueryRequest
 from enclave_rag.vector_store import EmbeddingClient, RetrievedChunk, VectorStore
+
+REFUSAL_MESSAGE = (
+    "I cannot answer this question because no authorized documents met the "
+    "minimum confidence threshold."
+)
+
+
+@dataclass(frozen=True)
+class RAGResult:
+    answer: str
+    citations: list[Citation]
+    refused: bool
+    refusal_reason: str | None = None
+    top_score: float | None = None
 
 
 def build_grounded_prompt(question: str, chunks: list[RetrievedChunk]) -> str:
@@ -23,26 +39,47 @@ def build_grounded_prompt(question: str, chunks: list[RetrievedChunk]) -> str:
 
 
 class RAGService:
-    """Coordinates embedding, vector search, grounded prompting, and citation formatting."""
+    """Coordinates embedding, RBAC vector search, refusal guardrails, and citations."""
 
     def __init__(
         self,
         embedder: EmbeddingClient,
         store: VectorStore,
         llm_client: LLMClient,
+        *,
+        min_retrieval_score: float = 0.35,
     ) -> None:
         self.embedder = embedder
         self.store = store
         self.llm_client = llm_client
+        self.min_retrieval_score = min_retrieval_score
 
-    async def answer(self, req: QueryRequest) -> tuple[str, list[Citation]]:
+    async def answer(self, req: QueryRequest) -> RAGResult:
         query_vec = await self.embedder.embed(req.question)
-        hits = await self.store.search(query_vec, top_k=req.top_k)
+        hits = await self.store.search(
+            query_vec,
+            top_k=req.top_k,
+            clearance=req.clearance,
+        )
 
-        if not hits:
-            return ("No indexed documents matched your query.", [])
+        top_score = round(hits[0].score, 4) if hits else None
+        qualified = [h for h in hits if h.score >= self.min_retrieval_score]
 
-        prompt = build_grounded_prompt(req.question, hits)
+        if not qualified:
+            reason = (
+                "no_authorized_hits"
+                if not hits
+                else f"low_confidence (top_score={top_score} < {self.min_retrieval_score})"
+            )
+            return RAGResult(
+                answer=REFUSAL_MESSAGE,
+                citations=[],
+                refused=True,
+                refusal_reason=reason,
+                top_score=top_score,
+            )
+
+        prompt = build_grounded_prompt(req.question, qualified)
         answer_text = await self.llm_client.generate(prompt)
         citations = [
             Citation(
@@ -51,6 +88,11 @@ class RAGService:
                 section=h.section,
                 score=round(h.score, 4),
             )
-            for h in hits
+            for h in qualified
         ]
-        return answer_text, citations
+        return RAGResult(
+            answer=answer_text,
+            citations=citations,
+            refused=False,
+            top_score=top_score,
+        )
