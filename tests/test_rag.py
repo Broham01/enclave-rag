@@ -10,6 +10,8 @@ from enclave_rag.api import create_app
 from enclave_rag.config import Settings
 from enclave_rag.ingest import DocumentChunk
 from enclave_rag.rag import RAGService, build_grounded_prompt
+from enclave_rag.schemas import ClassificationLevel
+from enclave_rag.security import allowed_classifications
 from enclave_rag.vector_store import RetrievedChunk, index_directory
 
 
@@ -41,9 +43,17 @@ class InMemoryVectorStore:
             self.items[chunk.chunk_id] = (chunk, vec)
         return len(chunks)
 
-    async def search(self, query_vector: list[float], top_k: int = 3) -> list[RetrievedChunk]:
+    async def search(
+        self,
+        query_vector: list[float],
+        top_k: int = 3,
+        clearance: ClassificationLevel = "UNCLASS",
+    ) -> list[RetrievedChunk]:
+        allowed = set(allowed_classifications(clearance))
         scored: list[RetrievedChunk] = []
         for chunk, vec in self.items.values():
+            if chunk.classification not in allowed:
+                continue
             score = sum(a * b for a, b in zip(query_vector, vec, strict=True))
             scored.append(
                 RetrievedChunk(

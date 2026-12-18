@@ -14,6 +14,7 @@ import httpx
 from enclave_rag.config import Settings
 from enclave_rag.ingest import DocumentChunk, load_directory
 from enclave_rag.schemas import ClassificationLevel
+from enclave_rag.security import build_qdrant_rbac_filter
 
 
 @dataclass(frozen=True)
@@ -36,7 +37,12 @@ class VectorStore(Protocol):
     async def upsert_chunks(
         self, chunks: list[DocumentChunk], vectors: list[list[float]]
     ) -> int: ...
-    async def search(self, query_vector: list[float], top_k: int = 3) -> list[RetrievedChunk]: ...
+    async def search(
+        self,
+        query_vector: list[float],
+        top_k: int = 3,
+        clearance: ClassificationLevel = "UNCLASS",
+    ) -> list[RetrievedChunk]: ...
 
 
 class OllamaEmbeddingClient:
@@ -61,10 +67,17 @@ class OllamaEmbeddingClient:
 class QdrantVectorStore:
     """Minimal async REST client for Qdrant collection management, upsert, and search."""
 
-    def __init__(self, settings: Settings, *, timeout_seconds: float = 10.0) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        timeout_seconds: float = 10.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         self.base_url = settings.qdrant_url.rstrip("/")
         self.collection = settings.qdrant_collection
         self.timeout_seconds = timeout_seconds
+        self._transport = transport
 
     async def ensure_collection(self, vector_size: int) -> None:
         url = f"{self.base_url}/collections/{self.collection}"
@@ -104,10 +117,23 @@ class QdrantVectorStore:
             resp.raise_for_status()
         return len(points)
 
-    async def search(self, query_vector: list[float], top_k: int = 3) -> list[RetrievedChunk]:
+    async def search(
+        self,
+        query_vector: list[float],
+        top_k: int = 3,
+        clearance: ClassificationLevel = "UNCLASS",
+    ) -> list[RetrievedChunk]:
         url = f"{self.base_url}/collections/{self.collection}/points/search"
-        payload = {"vector": query_vector, "limit": top_k, "with_payload": True}
-        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+        payload = {
+            "vector": query_vector,
+            "limit": top_k,
+            "with_payload": True,
+            "filter": build_qdrant_rbac_filter(clearance),
+        }
+        async with httpx.AsyncClient(
+            timeout=self.timeout_seconds,
+            transport=self._transport,
+        ) as client:
             resp = await client.post(url, json=payload)
             resp.raise_for_status()
             hits = resp.json().get("result", [])

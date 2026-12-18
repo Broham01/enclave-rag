@@ -37,7 +37,11 @@ class RAGService:
 
     async def answer(self, req: QueryRequest) -> tuple[str, list[Citation]]:
         query_vec = await self.embedder.embed(req.question)
-        hits = await self.store.search(query_vec, top_k=req.top_k)
+        hits = await self.store.search(
+            query_vec,
+            top_k=req.top_k,
+            clearance=req.clearance,
+        )
 
         if not hits:
             return ("No indexed documents matched your query.", [])
