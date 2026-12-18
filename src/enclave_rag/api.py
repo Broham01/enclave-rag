@@ -6,6 +6,7 @@ import uuid
 from fastapi import FastAPI, HTTPException
 
 from enclave_rag import __version__
+from enclave_rag.audit import log_query_event
 from enclave_rag.config import Settings
 from enclave_rag.llm_client import LLMClient, LLMUnavailableError, build_llm_client
 from enclave_rag.rag import RAGService
@@ -28,6 +29,7 @@ def create_app(
             embedder=OllamaEmbeddingClient(cfg),
             store=QdrantVectorStore(cfg),
             llm_client=build_llm_client(cfg),
+            min_retrieval_score=cfg.min_retrieval_score,
         )
     )
 
@@ -50,9 +52,18 @@ def create_app(
         request_id = uuid.uuid4().hex[:12]
         start = time.perf_counter()
 
+        refused = False
+        refusal_reason: str | None = None
+        top_score: float | None = None
+
         try:
             if rag is not None:
-                answer_text, citations = await rag.answer(req)
+                result = await rag.answer(req)
+                answer_text = result.answer
+                citations = result.citations
+                refused = result.refused
+                refusal_reason = result.refusal_reason
+                top_score = result.top_score
             else:
                 assert direct_llm is not None
                 answer_text = await direct_llm.generate(req.question)
@@ -64,11 +75,21 @@ def create_app(
             ) from exc
 
         elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
+        log_query_event(
+            request_id=request_id,
+            clearance=req.clearance,
+            provider=cfg.provider,
+            retrieved_doc_ids=sorted({c.doc_id for c in citations}),
+            top_score=top_score,
+            refused=refused,
+            refusal_reason=refusal_reason,
+            latency_ms=elapsed_ms,
+        )
         return AnswerResponse(
             request_id=request_id,
             answer=answer_text,
             citations=citations,
-            refused=False,
+            refused=refused,
             provider=cfg.provider,
             latency_ms=elapsed_ms,
         )
